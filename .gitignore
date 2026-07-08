@@ -3,6 +3,9 @@ node_modules/
 dist/
 .trigger/
 
+# Claude Code local permission grants (machine-specific, not portable)
+.claude/settings.local.json
+
 # Secrets — never commit credentials
 .env
 .env.*

@@ -25,7 +25,7 @@
 import { GetObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
-import { tasks } from "@trigger.dev/sdk/v3";
+import { tasks } from "@trigger.dev/sdk";
 import type { identifyCard } from "../tasks/identify-card.js";
 
 const PRESIGN_EXPIRY_SECONDS = 24 * 60 * 60; // outlives the queue for any one-box batch

@@ -26,11 +26,11 @@ script comes in a later session.
 ## 3. Trigger.dev (task orchestration)
 
 1. Sign up at [cloud.trigger.dev](https://cloud.trigger.dev) (free tier covers this volume).
-2. Create an org and a project named `card-pipeline` — **choose/keep it on v3** if prompted (this repo pins SDK + CLI v3.3.17).
+2. Create an org and a project named `card-pipeline`.
 3. Copy the **project ref** (starts `proj_`) → paste into `trigger.config.ts` replacing the placeholder.
 4. Project → **API Keys** → copy the **Dev** key (`tr_dev_…`) → `TRIGGER_SECRET_KEY`.
 5. For deployed (non-dev) runs later, the task also needs env vars set in the Trigger.dev dashboard: **Environment Variables** → add `ANTHROPIC_API_KEY` and `NEON_DATABASE_URL`. For local `npm run trigger:dev`, your `.env` is used automatically.
-6. Always start the dev server via `npm run trigger:dev` — not `npx trigger.dev@latest dev`, which would grab the v4 CLI and mismatch the pinned v3 SDK.
+6. Start the dev server via `npm run trigger:dev` (uses the exact CLI version pinned in this repo — `@trigger.dev/sdk`, `trigger.dev`, and `@trigger.dev/build` are all kept on the same version deliberately, since a CLI/SDK version mismatch breaks `dev`/`deploy`). Verified working: it builds the worker and reports `Local worker ready` using just the `.env` secret key — no separate browser login needed.
 
 ## 4. Anthropic (vision identification)
 
