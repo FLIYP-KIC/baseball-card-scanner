@@ -1,0 +1,31 @@
+# Dependencies & build output
+node_modules/
+dist/
+.trigger/
+
+# Secrets — never commit credentials
+.env
+.env.*
+!.env.example
+
+# Local image files — card photos live in R2, never in git (BUILD_PLAN Step 1)
+inbox/
+*.jpg
+*.JPG
+*.jpeg
+*.JPEG
+*.heic
+*.HEIC
+*.heif
+*.HEIF
+*.png
+*.PNG
+*.webp
+*.WEBP
+*.avif
+*.AVIF
+*.tiff
+*.TIFF
+
+# OS noise
+.DS_Store

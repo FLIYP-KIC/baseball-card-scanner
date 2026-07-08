@@ -1,0 +1,83 @@
+# Setup — accounts & credentials for Phase 1
+
+Work through these four services, filling `.env` as you go (`cp .env.example .env`).
+Google Sheets is listed in `.env.example` but is **not needed yet** — the export
+script comes in a later session.
+
+## 1. Cloudflare R2 (photo storage)
+
+1. Sign in / sign up at [dash.cloudflare.com](https://dash.cloudflare.com) → **R2 Object Storage** in the sidebar.
+   - R2 requires enabling billing (card on file) even for the free tier. Free tier: 10 GB-month storage, no egress fees. ~3,000 cards × 2 photos ≈ 10–15 GB, so worst case a few cents/month beyond free.
+2. **Create bucket** → name it `card-photos` (location: Automatic).
+3. Copy your **Account ID** (shown on the R2 overview page, right side) → `R2_ACCOUNT_ID`.
+4. R2 overview → **Manage R2 API Tokens** → **Create API Token**:
+   - Permissions: **Object Read & Write**
+   - Scope: apply to specific bucket → `card-photos`
+   - Copy **Access Key ID** → `R2_ACCESS_KEY_ID`, **Secret Access Key** → `R2_SECRET_ACCESS_KEY` (shown once).
+5. `R2_BUCKET=card-photos`.
+
+## 2. Neon (Postgres)
+
+1. Sign up at [console.neon.tech](https://console.neon.tech) (free tier is plenty — this is thousands of rows, not gigabytes).
+2. **Create project** → name `card-pipeline`, pick the region closest to you, default Postgres version.
+3. On the project dashboard → **Connect** → copy the **pooled connection string** (`postgresql://…-pooler…/neondb?sslmode=require`) → `NEON_DATABASE_URL`.
+4. Apply the schema: `npm run db:migrate` (creates `boxes`, `cards`, `checklist`, `valuations`). Run once — re-running errors loudly on "already exists", which is expected.
+
+## 3. Trigger.dev (task orchestration)
+
+1. Sign up at [cloud.trigger.dev](https://cloud.trigger.dev) (free tier covers this volume).
+2. Create an org and a project named `card-pipeline` — **choose/keep it on v3** if prompted (this repo pins SDK + CLI v3.3.17).
+3. Copy the **project ref** (starts `proj_`) → paste into `trigger.config.ts` replacing the placeholder.
+4. Project → **API Keys** → copy the **Dev** key (`tr_dev_…`) → `TRIGGER_SECRET_KEY`.
+5. For deployed (non-dev) runs later, the task also needs env vars set in the Trigger.dev dashboard: **Environment Variables** → add `ANTHROPIC_API_KEY` and `NEON_DATABASE_URL`. For local `npm run trigger:dev`, your `.env` is used automatically.
+6. Always start the dev server via `npm run trigger:dev` — not `npx trigger.dev@latest dev`, which would grab the v4 CLI and mismatch the pinned v3 SDK.
+
+## 4. Anthropic (vision identification)
+
+1. [console.anthropic.com](https://console.anthropic.com) → **API Keys** → create key → `ANTHROPIC_API_KEY`.
+2. Pay-as-you-go: a 10–20 card test batch is well under $1. The full 1,000–3,000 card collection is roughly $30–50 of vision calls at Sonnet pricing.
+
+## 5. Google Sheets — defer
+
+Needed only for the review export (Phase 1 Step 7, not built yet). It will want a
+Google Cloud service account with the Sheets API enabled; leave
+`GOOGLE_SHEETS_CREDENTIALS` blank until then.
+
+---
+
+## Getting photos off the iPhone
+
+HEIC is handled natively (converted via macOS's built-in `sips`), so **no camera
+settings need to change** — shoot in the default format. What matters is that the
+transfer preserves the original files and their EXIF timestamps, which the
+front/back pairing relies on:
+
+- **AirDrop** — easiest; preserves HEIC + EXIF. ✅
+- **USB cable + Image Capture** (or Photos export "Unmodified Original") ✅
+- **iCloud Drive / Photos download originals** ✅
+- **iMessage / WhatsApp / email** ❌ — these recompress and strip EXIF; pairing
+  falls back to filename order, which those apps also mangle.
+
+Either iPhone transfer setting (Settings → Photos → Transfer to Mac or PC:
+Automatic *or* Keep Originals) works — the pipeline accepts both JPEG and HEIC.
+
+## Running the 10–20 card test batch
+
+0. One-time: `.env` filled in, `npm run db:migrate` run once, real `proj_…` ref
+   in `trigger.config.ts`.
+1. Shoot per the capture protocol: one box at a time; front then back
+   immediately for every card; delete bad shots *before* the next card.
+2. Transfer photos into an inbox folder, e.g. `./inbox/box01` (folder must
+   contain **only** not-yet-uploaded photos).
+3. `npm run upload -- ./inbox/box01 01 1` — check the printed front/back
+   mapping looks right.
+4. In a second terminal: `npm run trigger:dev` (leave it running).
+5. `npm run enqueue -- 01` — inserts card rows and queues identification.
+6. Watch runs in the Trigger.dev dashboard; results land in Neon (`cards`
+   table — query it in the Neon console SQL editor, e.g.
+   `select id, player, year, brand, confidence, pairing_flag, status from cards order by id`).
+7. After a good run, move the uploaded photos out of the inbox folder.
+
+Still to build (fine to leave until after the test proves ID quality):
+checklist seed + matching SQL, the Google Sheets export, and the optional
+condition-proxy scoring pass.
