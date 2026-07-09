@@ -37,11 +37,21 @@ script comes in a later session.
 1. [console.anthropic.com](https://console.anthropic.com) → **API Keys** → create key → `ANTHROPIC_API_KEY`.
 2. Pay-as-you-go: a 10–20 card test batch is well under $1. The full 1,000–3,000 card collection is roughly $30–50 of vision calls at Sonnet pricing.
 
-## 5. Google Sheets — defer
+## 5. Google Sheets (for `npm run export`)
 
-Needed only for the review export (Phase 1 Step 7, not built yet). It will want a
-Google Cloud service account with the Sheets API enabled; leave
-`GOOGLE_SHEETS_CREDENTIALS` blank until then.
+One-time setup, ~10 minutes, so the review export can mirror the library into a
+live sheet:
+
+1. [console.cloud.google.com](https://console.cloud.google.com) → create a project.
+2. APIs & Services → Library → enable **Google Sheets API**.
+3. APIs & Services → Credentials → Create credentials → **Service account** → create.
+4. On the service account → Keys → Add key → **Create new key** → JSON → download it.
+5. Put the downloaded file's path in `GOOGLE_SHEETS_CREDENTIALS` (or paste the JSON
+   inline — both work).
+6. Create a spreadsheet in Google Sheets. Copy its ID from the URL
+   (`docs.google.com/spreadsheets/d/`**`<THIS>`**`/edit`) into `GOOGLE_SHEET_ID`.
+7. **Share the spreadsheet** with the service account's `client_email` (from the
+   JSON) as **Editor** — without this you get a 403.
 
 ---
 
@@ -69,22 +79,38 @@ Automatic *or* Keep Originals) works — the pipeline accepts both JPEG and HEIC
    immediately for every card; delete bad shots *before* the next card.
 2. Transfer photos into a folder per box (AirDrop / cable / iCloud — not
    messaging apps). The folder must contain **only** not-yet-uploaded photos.
-3. `npm run upload -- "<folder>" <boxNumber> <startSeq>` — e.g.
-   `npm run upload -- ~/Documents/Images/Baseball\ Cards/Box\ 2 02 1`.
-   Check the printed front/back mapping looks right. Do **not** drag photos
-   into the R2 dashboard — that skips pairing, naming, rotation, and resize.
+   - **One phone (e.g. Box 1):** a flat folder of photos. Sideways shots are
+     auto-rotated to portrait.
+   - **Multiple phones (e.g. Box 2):** put each phone's photos in its own
+     **subfolder** (one per person) under the box folder. Each subfolder is
+     paired independently — pairing never crosses phones — and sequence numbers
+     run continuously across them alphabetically. (A flat folder that mixes
+     devices is rejected, because one global timestamp order would scramble
+     pairs.)
+3. **Preview first:** `npm run upload -- --dry-run "<folder>" <boxNumber> 1` —
+   prints the full front/back mapping (per subfolder) and every warning, with no
+   upload and no R2 needed. Eyeball it, then re-run without `--dry-run`:
+   `npm run upload -- "<folder>" <boxNumber> 1` — e.g.
+   `npm run upload -- "~/Documents/Images/Baseball Cards/Box 2" 02 1`.
+   Do **not** drag photos into the R2 dashboard — that skips pairing, naming,
+   rotation, and resize.
 4. In a second terminal: `npm run trigger:dev` (leave it running).
 5. `npm run enqueue -- <boxNumber>` — inserts card rows and queues
-   identification. Watch runs in the Trigger.dev dashboard.
+   identification (player, value estimate, condition, front/back pairing check).
 6. When the batch finishes: `npm run checklist:match` — flags rookies, HOFers,
-   stars, and error cards against the seeded 1976–89 checklist.
-7. `npm run report` — prints everything worth pulling, grouped by box and
-   sequence number, plus any cards the vision pass flagged for review.
-8. Move the uploaded photos out of the inbox folder before the next batch.
+   stars, and error cards against the seeded 1976–89 checklist (fuzzy-matches
+   OCR misspellings and surfaces near-misses to verify).
+7. `npm run report` — everything worth pulling, grouped by box and sequence:
+   checklist hits, cards estimated at **$5+ raw**, checklist hits below $5 (your
+   call), a skim list of unmatched names, duplicates, and vision-flagged cards.
+8. `npm run export` — mirrors the whole library into your Google Sheet
+   (Library / Set Aside / Flagged tabs). Re-run anytime; it fully replaces them.
+9. Move the uploaded photos out of the inbox folder before the next batch.
 
 The checklist lives in `src/db/seeds/checklist-1976-1989.sql` — edit it (add
 players, fix numbers) and re-run `npm run db:seed`, then `npm run checklist:match`
 to pick up new matches on already-scanned cards.
 
-Still to build later: the Google Sheets export (nicer review surface than the
-console report) and the optional condition-proxy scoring pass.
+Deferred to Phase 2 (once you have a reviewed shortlist): real pricing via
+SportsCardsPro and the grading-decision engine. The `estimated_value` from the
+vision pass is a rough triage ballpark, **not** an appraisal.

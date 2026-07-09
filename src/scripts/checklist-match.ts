@@ -8,6 +8,17 @@
 // normalized to first+last name, lowercased, with accents, punctuation,
 // parentheticals, and Jr/Sr suffixes stripped.
 //
+// Each card is matched against the checklist twice if needed: first by its
+// canonical "player" name, then — only if that finds nothing — by
+// "player_printed" (the name exactly as printed on the card). A hit via
+// either field counts as a match.
+//
+// If both exact lookups miss, a fuzzy layer compares the card's name against
+// every checklist name with Damerau-Levenshtein edit distance: distance <=1
+// (on long-enough names) auto-matches and is called out as a "NEAR MISS" so
+// the checklist or the read can be corrected later; distance exactly 2 is too
+// risky to auto-match but gets surfaced at the end for a human to verify.
+//
 // Checklist row semantics:
 //   - null year or brand on a row = wildcard
 //   - card_number is enforced only when both the row and the card have one
@@ -80,11 +91,15 @@ export interface MatchableCard {
   year: number | null;
   brand: string | null;
   card_number: string | null;
+  // Name exactly as printed on the card front. Optional so existing callers
+  // that only ever populated `player` keep compiling unchanged.
+  player_printed?: string | null;
 }
 
 interface CardRow extends MatchableCard {
   id: number;
   image_front_url: string | null;
+  player_printed: string | null;
 }
 
 function rowMatchesCard(row: ChecklistRow, card: MatchableCard): boolean {
@@ -114,17 +129,218 @@ export function buildChecklistIndex(rows: ChecklistRow[]): ChecklistIndex {
   return index;
 }
 
-// Best checklist hit for a card, or null. Deterministic: category priority
-// (rookie > error > hof > star), then lowest row id.
-export function findBestMatch(card: MatchableCard, index: ChecklistIndex): ChecklistRow | null {
-  const candidates = (index.get(nameKey(card.player)) ?? []).filter((row) =>
-    rowMatchesCard(row, card),
-  );
+// Deterministic tie-break shared by exact and fuzzy matching: category
+// priority (rookie > error > hof > star), then lowest row id.
+function compareByCategoryThenId(a: ChecklistRow, b: ChecklistRow): number {
+  return (CATEGORY_PRIORITY[a.category] ?? 9) - (CATEGORY_PRIORITY[b.category] ?? 9) || a.id - b.id;
+}
+
+function pickBest(candidates: ChecklistRow[]): ChecklistRow | null {
   if (candidates.length === 0) return null;
-  return [...candidates].sort(
-    (a, b) =>
-      (CATEGORY_PRIORITY[a.category] ?? 9) - (CATEGORY_PRIORITY[b.category] ?? 9) || a.id - b.id,
-  )[0];
+  return [...candidates].sort(compareByCategoryThenId)[0];
+}
+
+function candidatesForName(name: string, card: MatchableCard, index: ChecklistIndex): ChecklistRow[] {
+  return (index.get(nameKey(name)) ?? []).filter((row) => rowMatchesCard(row, card));
+}
+
+// Best EXACT checklist hit for a card, or null. Tries `player` first; if that
+// finds nothing, falls back to `player_printed` (when present and distinct
+// from `player` after normalization) — a hit via either field counts.
+// Deterministic: category priority (rookie > error > hof > star), then
+// lowest row id.
+export function findBestMatch(card: MatchableCard, index: ChecklistIndex): ChecklistRow | null {
+  const byPlayer = pickBest(candidatesForName(card.player, card, index));
+  if (byPlayer !== null) return byPlayer;
+
+  if (card.player_printed && nameKey(card.player_printed) !== nameKey(card.player)) {
+    return pickBest(candidatesForName(card.player_printed, card, index));
+  }
+  return null;
+}
+
+// True Damerau-Levenshtein edit distance (insertions, deletions,
+// substitutions, and transpositions of adjacent characters each cost 1) —
+// catches vision misreads and checklist typos ("Ripkin" vs "Ripken") without
+// pulling in a fuzzy-matching dependency. Pure function, no dependencies.
+export function damerauLevenshtein(a: string, b: string): number {
+  const aLen = a.length;
+  const bLen = b.length;
+  if (aLen === 0) return bLen;
+  if (bLen === 0) return aLen;
+
+  const maxDist = aLen + bLen;
+  // lastRowForChar[c] = the row index (1-based, into `a`) where character c
+  // last appeared — the classic Damerau-Levenshtein bookkeeping that lets
+  // transpositions of ANY previously-seen pair cost 1, not just the last two
+  // characters typed.
+  const lastRowForChar = new Map<string, number>();
+
+  // (aLen+2) x (bLen+2), 1-indexed with an extra sentinel row/col so the
+  // transposition lookup never needs a bounds check.
+  const d: number[][] = Array.from({ length: aLen + 2 }, () => new Array(bLen + 2).fill(0));
+  d[0][0] = maxDist;
+  for (let i = 0; i <= aLen; i++) {
+    d[i + 1][0] = maxDist;
+    d[i + 1][1] = i;
+  }
+  for (let j = 0; j <= bLen; j++) {
+    d[0][j + 1] = maxDist;
+    d[1][j + 1] = j;
+  }
+
+  for (let i = 1; i <= aLen; i++) {
+    let lastMatchCol = 0;
+    for (let j = 1; j <= bLen; j++) {
+      const i1 = lastRowForChar.get(b[j - 1]) ?? 0;
+      const j1 = lastMatchCol;
+      let cost = 1;
+      if (a[i - 1] === b[j - 1]) {
+        cost = 0;
+        lastMatchCol = j;
+      }
+      d[i + 1][j + 1] = Math.min(
+        d[i][j] + cost, // substitution (or no-op when equal)
+        d[i + 1][j] + 1, // insertion
+        d[i][j + 1] + 1, // deletion
+        d[i1][j1] + (i - i1 - 1) + 1 + (j - j1 - 1), // transposition
+      );
+    }
+    lastRowForChar.set(a[i - 1], i);
+  }
+
+  return d[aLen + 1][bLen + 1];
+}
+
+// Fuzzy matching only ever runs after BOTH exact lookups miss, so any
+// distance-0 candidate found here would be a contradiction — it would have
+// already been found by the exact Map lookup above. Cap the sweep at 2 so we
+// never do wasted work scoring wildly dissimilar names.
+const FUZZY_MAX_DISTANCE = 2;
+// Distance-1 only auto-matches when both names are long enough that a
+// coincidental one-edit collision between two different people is unlikely
+// ("Mays" vs "Mayo" must NOT match; "Cal Ripken" vs "Cal Ripkin" should).
+const FUZZY_MIN_KEY_LENGTH_FOR_DISTANCE_ONE = 5;
+
+interface FuzzyCandidate {
+  row: ChecklistRow;
+  distance: number;
+  cardName: string; // raw player/player_printed text this candidate came from
+  cardKey: string;
+  checklistName: string; // raw checklist player text
+  checklistKey: string;
+}
+
+// The card's distinct normalized name(s) — player, then player_printed if it
+// normalizes differently — paired with the raw text so console output can
+// show what was actually printed/read rather than the normalized key.
+function nameSources(card: MatchableCard): Array<{ raw: string; key: string }> {
+  const sources: Array<{ raw: string; key: string }> = [];
+  const add = (raw: string | null | undefined) => {
+    if (!raw) return;
+    const key = nameKey(raw);
+    if (key === "" || sources.some((source) => source.key === key)) return;
+    sources.push({ raw, key });
+  };
+  add(card.player);
+  add(card.player_printed);
+  return sources;
+}
+
+function isBetterFuzzyCandidate(candidate: FuzzyCandidate, current: FuzzyCandidate): boolean {
+  if (candidate.distance !== current.distance) return candidate.distance < current.distance;
+  return compareByCategoryThenId(candidate.row, current.row) < 0;
+}
+
+// Closest checklist row to the card's name(s) within edit distance 2, or null
+// if nothing is close enough to be worth mentioning. Still enforces
+// year/brand/card_number like the exact path — a near-miss name match on the
+// wrong year/brand isn't a candidate at all. When several candidates tie,
+// prefer lowest distance, then category priority, then lowest id.
+function findFuzzyCandidate(card: MatchableCard, index: ChecklistIndex): FuzzyCandidate | null {
+  const sources = nameSources(card);
+  if (sources.length === 0) return null;
+
+  let best: FuzzyCandidate | null = null;
+  for (const [checklistKey, rows] of index) {
+    if (checklistKey === "") continue;
+    for (const source of sources) {
+      const distance = damerauLevenshtein(source.key, checklistKey);
+      // distance 0 can't happen here (would have hit the exact Map lookup);
+      // skipping it anyway keeps the intent explicit.
+      if (distance === 0 || distance > FUZZY_MAX_DISTANCE) continue;
+      for (const row of rows) {
+        if (!rowMatchesCard(row, card)) continue;
+        const candidate: FuzzyCandidate = {
+          row,
+          distance,
+          cardName: source.raw,
+          cardKey: source.key,
+          checklistName: row.player,
+          checklistKey,
+        };
+        if (best === null || isBetterFuzzyCandidate(candidate, best)) best = candidate;
+      }
+    }
+  }
+  return best;
+}
+
+function isFuzzyAutoMatch(candidate: FuzzyCandidate): boolean {
+  if (candidate.distance !== 1) return false;
+  return Math.min(candidate.cardKey.length, candidate.checklistKey.length) >= FUZZY_MIN_KEY_LENGTH_FOR_DISTANCE_ONE;
+}
+
+export interface NearMissInfo {
+  cardName: string;
+  checklistName: string;
+}
+
+export interface PossibleNearMiss {
+  cardName: string;
+  checklistName: string;
+  distance: number;
+}
+
+export interface ChecklistMatchResult {
+  match: { row: ChecklistRow; nearMiss: NearMissInfo | null } | null;
+  possibleNearMiss: PossibleNearMiss | null;
+}
+
+// Full resolution for one card, in order:
+//   1. Exact match via `player`, then `player_printed` (findBestMatch).
+//   2. Only on a total miss, a fuzzy near-match: distance <=1 on long-enough
+//      names auto-matches (returned with `nearMiss` set, for a "NEAR MISS"
+//      console annotation); distance exactly 2 is too risky to auto-match,
+//      so it comes back as `possibleNearMiss` instead, for the caller to
+//      collect and print separately.
+export function resolveChecklistMatch(card: MatchableCard, index: ChecklistIndex): ChecklistMatchResult {
+  const exact = findBestMatch(card, index);
+  if (exact !== null) return { match: { row: exact, nearMiss: null }, possibleNearMiss: null };
+
+  const fuzzy = findFuzzyCandidate(card, index);
+  if (fuzzy === null) return { match: null, possibleNearMiss: null };
+
+  if (isFuzzyAutoMatch(fuzzy)) {
+    return {
+      match: { row: fuzzy.row, nearMiss: { cardName: fuzzy.cardName, checklistName: fuzzy.checklistName } },
+      possibleNearMiss: null,
+    };
+  }
+
+  if (fuzzy.distance === 2) {
+    return {
+      match: null,
+      possibleNearMiss: {
+        cardName: fuzzy.cardName,
+        checklistName: fuzzy.checklistName,
+        distance: fuzzy.distance,
+      },
+    };
+  }
+
+  // distance 1 but too short to trust — not a match, not worth listing either.
+  return { match: null, possibleNearMiss: null };
 }
 
 // box01/0004_front.jpg -> "box01/0004" for "go pull this card" output
@@ -146,7 +362,7 @@ async function main() {
   }
 
   const cards = (await sql`
-    select id, image_front_url, player, year, brand, card_number
+    select id, image_front_url, player, player_printed, year, brand, card_number
     from cards
     where checklist_match = false and player is not null
     order by image_front_url
@@ -159,19 +375,27 @@ async function main() {
   const index = buildChecklistIndex(checklist);
   const matchedIdsByCategory = new Map<string, number[]>();
   const matchLines: string[] = [];
+  const possibleNearMisses: Array<{ location: string } & PossibleNearMiss> = [];
 
   for (const card of cards) {
-    const best = findBestMatch(card, index);
-    if (best === null) continue;
+    const { match, possibleNearMiss } = resolveChecklistMatch(card, index);
 
-    matchedIdsByCategory.set(best.category, [
-      ...(matchedIdsByCategory.get(best.category) ?? []),
+    if (possibleNearMiss !== null) {
+      possibleNearMisses.push({ location: cardLocation(card), ...possibleNearMiss });
+    }
+    if (match === null) continue;
+
+    matchedIdsByCategory.set(match.row.category, [
+      ...(matchedIdsByCategory.get(match.row.category) ?? []),
       card.id,
     ]);
 
     const cardDesc = `${card.year ?? "?"} ${card.brand ?? "?"} #${card.card_number ?? "?"}`;
+    const nearMissSuffix = match.nearMiss
+      ? ` — NEAR MISS: card read "${match.nearMiss.cardName}", checklist has "${match.nearMiss.checklistName}"`
+      : "";
     matchLines.push(
-      `  ${cardLocation(card)}  ${card.player} (${cardDesc}) → ${best.category.toUpperCase()}${best.notes ? ` — ${best.notes}` : ""}`,
+      `  ${cardLocation(card)}  ${card.player} (${cardDesc}) → ${match.row.category.toUpperCase()}${match.row.notes ? ` — ${match.row.notes}` : ""}${nearMissSuffix}`,
     );
   }
 
@@ -192,7 +416,15 @@ async function main() {
   console.log(
     `\nChecked ${cards.length} card(s): ${matchedCount} matched${byCategory ? ` (${byCategory})` : ""}, ${cards.length - matchedCount} commons (no checklist hit).`,
   );
-  console.log("Run `npm run report` to see everything worth pulling, grouped by box.");
+
+  if (possibleNearMisses.length > 0) {
+    console.log("\nPossible near misses — verify checklist spelling or card read:");
+    for (const pnm of possibleNearMisses) {
+      console.log(`  ${pnm.location}  card read "${pnm.cardName}" vs checklist "${pnm.checklistName}"`);
+    }
+  }
+
+  console.log("\nRun `npm run report` to see everything worth pulling, grouped by box.");
 }
 
 // Guarded so importing nameKey/numberKey (tests, future scripts) doesn't run the match.

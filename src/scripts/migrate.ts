@@ -1,7 +1,7 @@
 // Applies src/db/migrations/*.sql to the Neon database, in filename order.
 // Usage: npm run db:migrate
-// Migrations are plain forward-only SQL. Run once per fresh database — re-running
-// will error on "already exists", which is loud and harmless.
+// Migrations are plain forward-only SQL. Applied files are recorded in
+// schema_migrations and skipped on later runs, so re-running is safe.
 import fs from "node:fs";
 import path from "node:path";
 import { neon } from "@neondatabase/serverless";
@@ -38,13 +38,26 @@ async function main() {
     process.exit(1);
   }
 
+  await sql.query(
+    "create table if not exists schema_migrations (filename text primary key, applied_at timestamp default now())",
+  );
+  const appliedRows = (await sql.query("select filename from schema_migrations")) as {
+    filename: string;
+  }[];
+  const applied = new Set(appliedRows.map((row) => row.filename));
+
   for (const file of files) {
+    if (applied.has(file)) {
+      console.log(`Skipping ${file} (already applied).`);
+      continue;
+    }
     const raw = fs.readFileSync(path.join(MIGRATIONS_DIR, file), "utf8");
     const statements = splitStatements(raw);
     console.log(`Applying ${file} (${statements.length} statements)…`);
     for (const statement of statements) {
       await sql.query(statement);
     }
+    await sql.query("insert into schema_migrations (filename) values ($1)", [file]);
   }
   console.log("Migration complete.");
 }
