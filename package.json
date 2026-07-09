@@ -10,8 +10,11 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "db:migrate": "node --env-file-if-exists=.env --import tsx src/scripts/migrate.ts",
+    "db:seed": "node --env-file-if-exists=.env --import tsx src/scripts/seed.ts",
     "upload": "node --env-file-if-exists=.env --import tsx src/scripts/upload-photos.ts",
     "enqueue": "node --env-file-if-exists=.env --import tsx src/scripts/enqueue-batch.ts",
+    "checklist:match": "node --env-file-if-exists=.env --import tsx src/scripts/checklist-match.ts",
+    "report": "node --env-file-if-exists=.env --import tsx src/scripts/report.ts",
     "trigger:dev": "trigger dev",
     "trigger:deploy": "trigger deploy"
   },

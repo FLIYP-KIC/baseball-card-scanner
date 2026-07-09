@@ -61,23 +61,30 @@ front/back pairing relies on:
 Either iPhone transfer setting (Settings → Photos → Transfer to Mac or PC:
 Automatic *or* Keep Originals) works — the pipeline accepts both JPEG and HEIC.
 
-## Running the 10–20 card test batch
+## Per-box batch workflow
 
-0. One-time: `.env` filled in, `npm run db:migrate` run once, real `proj_…` ref
-   in `trigger.config.ts`.
+0. One-time: `.env` filled in, `npm run db:migrate` and `npm run db:seed` run
+   once, real `proj_…` ref in `trigger.config.ts`.
 1. Shoot per the capture protocol: one box at a time; front then back
    immediately for every card; delete bad shots *before* the next card.
-2. Transfer photos into an inbox folder, e.g. `./inbox/box01` (folder must
-   contain **only** not-yet-uploaded photos).
-3. `npm run upload -- ./inbox/box01 01 1` — check the printed front/back
-   mapping looks right.
+2. Transfer photos into a folder per box (AirDrop / cable / iCloud — not
+   messaging apps). The folder must contain **only** not-yet-uploaded photos.
+3. `npm run upload -- "<folder>" <boxNumber> <startSeq>` — e.g.
+   `npm run upload -- ~/Documents/Images/Baseball\ Cards/Box\ 2 02 1`.
+   Check the printed front/back mapping looks right. Do **not** drag photos
+   into the R2 dashboard — that skips pairing, naming, rotation, and resize.
 4. In a second terminal: `npm run trigger:dev` (leave it running).
-5. `npm run enqueue -- 01` — inserts card rows and queues identification.
-6. Watch runs in the Trigger.dev dashboard; results land in Neon (`cards`
-   table — query it in the Neon console SQL editor, e.g.
-   `select id, player, year, brand, confidence, pairing_flag, status from cards order by id`).
-7. After a good run, move the uploaded photos out of the inbox folder.
+5. `npm run enqueue -- <boxNumber>` — inserts card rows and queues
+   identification. Watch runs in the Trigger.dev dashboard.
+6. When the batch finishes: `npm run checklist:match` — flags rookies, HOFers,
+   stars, and error cards against the seeded 1976–89 checklist.
+7. `npm run report` — prints everything worth pulling, grouped by box and
+   sequence number, plus any cards the vision pass flagged for review.
+8. Move the uploaded photos out of the inbox folder before the next batch.
 
-Still to build (fine to leave until after the test proves ID quality):
-checklist seed + matching SQL, the Google Sheets export, and the optional
-condition-proxy scoring pass.
+The checklist lives in `src/db/seeds/checklist-1976-1989.sql` — edit it (add
+players, fix numbers) and re-run `npm run db:seed`, then `npm run checklist:match`
+to pick up new matches on already-scanned cards.
+
+Still to build later: the Google Sheets export (nicer review surface than the
+console report) and the optional condition-proxy scoring pass.
