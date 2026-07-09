@@ -4,8 +4,11 @@
 // schema_migrations and skipped on later runs, so re-running is safe. A
 // database that already has the 0001 baseline schema but no tracking rows
 // (set up before this table existed) gets 0001 auto-baselined rather than
-// re-run. Prefer `if not exists`/`if exists` forms in DDL where available —
-// it makes a mid-file failure safely retriable too.
+// re-run. Prefer `if not exists`/`if exists` forms in DDL where available;
+// for the ones that don't have one (e.g. ADD CONSTRAINT), a statement that
+// fails because its target already exists is treated as a no-op instead of
+// an error — see isAlreadyExistsError below — so a mid-file interruption
+// stays safely retriable either way.
 import fs from "node:fs";
 import path from "node:path";
 import { neon } from "@neondatabase/serverless";
@@ -28,6 +31,22 @@ function splitStatements(sqlText: string): string[] {
     .split(/;\s*(?:\n|$)/)
     .map((statement) => statement.trim())
     .filter((statement) => statement.length > 0);
+}
+
+// SQLSTATE codes meaning "the object this statement tries to create already
+// exists" — stable and locale-independent, unlike matching error message
+// text. Treating these as a no-op (not a failure) makes non-idempotent DDL
+// that has no clean IF NOT EXISTS form (e.g. ADD CONSTRAINT) safely
+// retriable too, the same way IF NOT EXISTS already covers ADD COLUMN.
+const ALREADY_EXISTS_CODES = new Set([
+  "42710", // duplicate_object (e.g. a constraint)
+  "42P07", // duplicate_table
+  "42701", // duplicate_column
+]);
+
+function isAlreadyExistsError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" && ALREADY_EXISTS_CODES.has(code);
 }
 
 async function main() {
@@ -79,7 +98,15 @@ async function main() {
     const statements = splitStatements(raw);
     console.log(`Applying ${file} (${statements.length} statements)…`);
     for (const statement of statements) {
-      await sql.query(statement);
+      try {
+        await sql.query(statement);
+      } catch (err) {
+        if (isAlreadyExistsError(err)) {
+          console.log(`  (already exists, skipping) ${statement.split("\n")[0].slice(0, 60)}`);
+          continue;
+        }
+        throw err;
+      }
     }
     await sql.query("insert into schema_migrations (filename) values ($1)", [file]);
   }
