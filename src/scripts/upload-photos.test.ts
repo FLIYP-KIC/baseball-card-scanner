@@ -343,6 +343,34 @@ describe("pairAndUpload dry run", () => {
       /different camera devices/,
     );
   });
+
+  it("aborts when a SINGLE multi-stream subfolder mixes photos from multiple camera devices", async () => {
+    // A subfolder is supposed to be one phone's photos — a stray photo from a
+    // different device landing in it must abort, exactly like the flat case,
+    // not silently corrupt that one subfolder's pairing.
+    const dir = makeTempDir();
+    const alice = path.join(dir, "alice");
+    const bob = path.join(dir, "bob");
+    fs.mkdirSync(alice);
+    fs.mkdirSync(bob);
+    await writeSyntheticJpeg(path.join(alice, "0001.jpg"), {
+      width: 300,
+      height: 400,
+      exif: { Make: "Apple", Model: "iPhone 13 Pro" },
+    });
+    await writeSyntheticJpeg(path.join(alice, "0002.jpg"), {
+      width: 300,
+      height: 400,
+      exif: { Make: "Samsung", Model: "Galaxy S21" }, // stray photo from the wrong phone
+    });
+    await writeSyntheticJpeg(path.join(bob, "0001.jpg"), { width: 300, height: 400 });
+    await writeSyntheticJpeg(path.join(bob, "0002.jpg"), { width: 300, height: 400 });
+
+    await assert.rejects(
+      () => withoutR2Env(() => pairAndUpload(dir, "14", 1, { dryRun: true })),
+      /different camera devices/,
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------

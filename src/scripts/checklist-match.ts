@@ -21,8 +21,12 @@
 //
 // Checklist row semantics:
 //   - null year or brand on a row = wildcard
-//   - card_number is enforced only when both the row and the card have one
-//   - when several rows match one card, category priority picks the winner:
+//   - set_name and card_number are each enforced only when both the row and
+//     the card have one; a row whose set_name matches the card's is preferred
+//     over a wildcard sibling row (see compareByRelevance) — this
+//     disambiguates same-year-and-brand variants like base Topps vs Topps
+//     Traded when the card_number couldn't be read
+//   - when several rows still tie, category priority picks the winner:
 //     rookie > error > hof > star
 //
 // Only cards with checklist_match = false are considered, so re-running after
@@ -71,7 +75,7 @@ export function numberKey(raw: string): string {
     .replace(/^0+(?=\d)/, "");
 }
 
-function brandKey(raw: string): string {
+function normalizedText(raw: string): string {
   return raw.toLowerCase().trim();
 }
 
@@ -94,6 +98,11 @@ export interface MatchableCard {
   // Name exactly as printed on the card front. Optional so existing callers
   // that only ever populated `player` keep compiling unchanged.
   player_printed?: string | null;
+  // Set/insert name (e.g. "Topps Traded" vs base "Topps"). Optional, same
+  // backward-compatibility reason as player_printed. Most checklist rows and
+  // most identified cards leave this null; it only disambiguates the rare
+  // case where one player has multiple same-year-and-brand rookie variants.
+  set_name?: string | null;
 }
 
 interface CardRow extends MatchableCard {
@@ -104,8 +113,19 @@ interface CardRow extends MatchableCard {
 
 function rowMatchesCard(row: ChecklistRow, card: MatchableCard): boolean {
   if (row.year !== null && row.year !== card.year) return false;
-  if (row.brand !== null && (card.brand === null || brandKey(row.brand) !== brandKey(card.brand))) {
+  if (
+    row.brand !== null &&
+    (card.brand === null || normalizedText(row.brand) !== normalizedText(card.brand))
+  ) {
     return false;
+  }
+  // Enforce set_name only when both sides have a non-empty value — almost
+  // every row and every card leaves it null, and an absent set_name must
+  // never block an otherwise-correct match.
+  if (row.set_name !== null && card.set_name != null) {
+    const rowSet = normalizedText(row.set_name);
+    const cardSet = normalizedText(card.set_name);
+    if (rowSet !== "" && cardSet !== "" && rowSet !== cardSet) return false;
   }
   // Enforce the number only when BOTH sides have one that survives
   // normalization — an empty or junk-only number ("", "#", "N/A") must behave
@@ -129,15 +149,34 @@ export function buildChecklistIndex(rows: ChecklistRow[]): ChecklistIndex {
   return index;
 }
 
-// Deterministic tie-break shared by exact and fuzzy matching: category
-// priority (rookie > error > hof > star), then lowest row id.
+// Deterministic tie-break shared by fuzzy matching (and as the final
+// tie-break for exact matching too): category priority (rookie > error > hof
+// > star), then lowest row id.
 function compareByCategoryThenId(a: ChecklistRow, b: ChecklistRow): number {
   return (CATEGORY_PRIORITY[a.category] ?? 9) - (CATEGORY_PRIORITY[b.category] ?? 9) || a.id - b.id;
 }
 
-function pickBest(candidates: ChecklistRow[]): ChecklistRow | null {
+// Exact matching only: when the card names a set_name, a candidate row whose
+// set_name matches it exactly ranks ahead of a sibling wildcard (null
+// set_name) row for the same player/year/brand — specificity beats a
+// broader match, so e.g. a card read as "1982 Topps Traded" doesn't lose the
+// far more valuable #98T Traded row to its base-Topps #21 sibling on an
+// arbitrary id tie-break just because the card_number wasn't legible.
+function compareByRelevance(card: MatchableCard) {
+  return (a: ChecklistRow, b: ChecklistRow): number => {
+    if (card.set_name != null) {
+      const cardSet = normalizedText(card.set_name);
+      const aSpecific = a.set_name !== null && normalizedText(a.set_name) === cardSet;
+      const bSpecific = b.set_name !== null && normalizedText(b.set_name) === cardSet;
+      if (aSpecific !== bSpecific) return aSpecific ? -1 : 1;
+    }
+    return compareByCategoryThenId(a, b);
+  };
+}
+
+function pickBest(candidates: ChecklistRow[], card: MatchableCard): ChecklistRow | null {
   if (candidates.length === 0) return null;
-  return [...candidates].sort(compareByCategoryThenId)[0];
+  return [...candidates].sort(compareByRelevance(card))[0];
 }
 
 function candidatesForName(name: string, card: MatchableCard, index: ChecklistIndex): ChecklistRow[] {
@@ -147,14 +186,14 @@ function candidatesForName(name: string, card: MatchableCard, index: ChecklistIn
 // Best EXACT checklist hit for a card, or null. Tries `player` first; if that
 // finds nothing, falls back to `player_printed` (when present and distinct
 // from `player` after normalization) — a hit via either field counts.
-// Deterministic: category priority (rookie > error > hof > star), then
-// lowest row id.
+// Deterministic: set_name specificity first (see compareByRelevance), then
+// category priority (rookie > error > hof > star), then lowest row id.
 export function findBestMatch(card: MatchableCard, index: ChecklistIndex): ChecklistRow | null {
-  const byPlayer = pickBest(candidatesForName(card.player, card, index));
+  const byPlayer = pickBest(candidatesForName(card.player, card, index), card);
   if (byPlayer !== null) return byPlayer;
 
   if (card.player_printed && nameKey(card.player_printed) !== nameKey(card.player)) {
-    return pickBest(candidatesForName(card.player_printed, card, index));
+    return pickBest(candidatesForName(card.player_printed, card, index), card);
   }
   return null;
 }
@@ -362,7 +401,7 @@ async function main() {
   }
 
   const cards = (await sql`
-    select id, image_front_url, player, player_printed, year, brand, card_number
+    select id, image_front_url, player, player_printed, year, brand, set_name, card_number
     from cards
     where checklist_match = false and player is not null
     order by image_front_url

@@ -205,8 +205,11 @@ async function ensureTabsExist(sheets: sheets_v4.Sheets, spreadsheetId: string):
   }
 }
 
-// Clears the tab and rewrites it start-to-finish so the sheet is always a
-// faithful mirror of the database, never a stale append log.
+// Rewrites the tab start-to-finish so it's always a faithful mirror of the
+// database, never a stale append log — but writes the NEW data first and only
+// clears a leftover stale tail afterward, so a failure partway through leaves
+// the tab's OLD complete data intact rather than empty. (Clear-then-write has
+// a window where a crash leaves the tab truly empty; write-then-trim doesn't.)
 async function writeTab(
   sheets: sheets_v4.Sheets,
   spreadsheetId: string,
@@ -215,13 +218,24 @@ async function writeTab(
   rows: CellValue[][],
 ): Promise<number> {
   const quotedTab = quoteSheetTitle(tab);
-  await sheets.spreadsheets.values.clear({ spreadsheetId, range: quotedTab });
+
+  const existing = await sheets.spreadsheets.values.get({ spreadsheetId, range: quotedTab });
+  const existingRowCount = existing.data.values?.length ?? 0;
+
   await sheets.spreadsheets.values.update({
     spreadsheetId,
     range: `${quotedTab}!A1`,
     valueInputOption: "RAW",
     requestBody: { values: [header, ...rows] },
   });
+
+  const newRowCount = rows.length + 1; // + header
+  if (existingRowCount > newRowCount) {
+    await sheets.spreadsheets.values.clear({
+      spreadsheetId,
+      range: `${quotedTab}!A${newRowCount + 1}:Z${existingRowCount}`,
+    });
+  }
   return rows.length;
 }
 
@@ -238,6 +252,12 @@ function describeSheetsError(err: unknown): string | null {
     return "Sheets API returned 404 — check GOOGLE_SHEET_ID matches the ID in the spreadsheet's URL.";
   }
   return null;
+}
+
+interface TabResult {
+  tab: string;
+  count: number | null;
+  error: string | null;
 }
 
 async function main() {
@@ -261,26 +281,38 @@ async function main() {
   const setAsideRows = rows.filter(isSetAside).sort(compareBoxThenSeq);
   const flaggedRows = rows.filter((row) => row.status === "flagged");
 
-  const libraryCount = await writeTab(sheets, sheetId, "Library", LIBRARY_HEADER, rows.map(rowToCells));
-  const setAsideCount = await writeTab(
-    sheets,
-    sheetId,
-    "Set Aside",
-    LIBRARY_HEADER,
-    setAsideRows.map(rowToCells),
-  );
-  const flaggedCount = await writeTab(
-    sheets,
-    sheetId,
-    "Flagged",
-    FLAGGED_HEADER,
-    flaggedRows.map((row) => [...rowToCells(row), why(row)]),
-  );
+  // Each tab is written independently so one tab's failure (a dropped
+  // connection, a quota error) doesn't abort the others — and the summary
+  // below makes exactly which tab(s) failed unambiguous, rather than a
+  // generic top-level error leaving the sheet's actual state a guess.
+  const results: TabResult[] = [];
+  const tryWriteTab = async (tab: string, header: string[], tabRows: CellValue[][]): Promise<void> => {
+    try {
+      const count = await writeTab(sheets, sheetId, tab, header, tabRows);
+      results.push({ tab, count, error: null });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const hint = describeSheetsError(err);
+      results.push({ tab, count: null, error: hint ? `${message} — ${hint}` : message });
+    }
+  };
 
-  console.log(`Library: ${libraryCount} row(s)`);
-  console.log(`Set Aside: ${setAsideCount} row(s)`);
-  console.log(`Flagged: ${flaggedCount} row(s)`);
+  await tryWriteTab("Library", LIBRARY_HEADER, rows.map(rowToCells));
+  await tryWriteTab("Set Aside", LIBRARY_HEADER, setAsideRows.map(rowToCells));
+  await tryWriteTab("Flagged", FLAGGED_HEADER, flaggedRows.map((row) => [...rowToCells(row), why(row)]));
+
+  for (const result of results) {
+    if (result.error === null) {
+      console.log(`${result.tab}: ${result.count} row(s) — OK`);
+    } else {
+      console.error(`${result.tab}: FAILED — ${result.error}`);
+    }
+  }
   console.log(`\nSheet: https://docs.google.com/spreadsheets/d/${sheetId}`);
+
+  if (results.some((result) => result.error !== null)) {
+    process.exit(1);
+  }
 }
 
 // Guarded so importing helpers (tests, future scripts) doesn't run the export.

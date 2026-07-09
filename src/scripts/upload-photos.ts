@@ -237,15 +237,21 @@ export function detectDistinctDevices(
   return [...devices.values()];
 }
 
-function assertSingleCameraDevice(entries: PhotoEntry[], folder: string): void {
+// Each stream (the flat folder itself, or one multi-stream subfolder) is
+// ordered by one global timestamp/filename sort internally, so mixing two
+// phones' photos into it scrambles pairing the same way regardless of which
+// case it is — every stream gets this check, not just a flat folder.
+function assertSingleCameraDevice(entries: PhotoEntry[], context: string, isSubfolder: boolean): void {
   const devices = detectDistinctDevices(entries);
   if (devices.length <= 1) return;
   const names = devices
     .map((d) => [d.make, d.model].filter(Boolean).join(" ") || "unknown device")
     .join(", ");
+  const guidance = isSubfolder
+    ? `Each subfolder is expected to be one phone's photos — check whether a photo from a different device landed in ${context} by mistake.`
+    : `Split this folder into one subfolder per phone (e.g. ${context}/person1/, ${context}/person2/) and re-run. Use ${DRY_RUN_FLAG} to preview the mapping before uploading.`;
   throw new Error(
-    `${folder} contains photos from ${devices.length} different camera devices (${names}) — pairing by a single global timestamp order would scramble front/back pairs across phones. ` +
-      `Split this folder into one subfolder per phone (e.g. ${folder}/person1/, ${folder}/person2/) and re-run. Use ${DRY_RUN_FLAG} to preview the mapping before uploading.`,
+    `${context} contains photos from ${devices.length} different camera devices (${names}) — pairing by a single global timestamp order would scramble front/back pairs across phones. ${guidance}`,
   );
 }
 
@@ -435,9 +441,7 @@ export async function pairAndUpload(
   for (const source of sources) {
     const files = listImageFiles(source.dir);
     const entries = await Promise.all(files.map((file) => readPhotoEntry(source.dir, file)));
-    if (source.label === null) {
-      assertSingleCameraDevice(entries, folder);
-    }
+    assertSingleCameraDevice(entries, source.label === null ? folder : source.dir, source.label !== null);
     streamInputs.push({ label: source.label, entries });
   }
 

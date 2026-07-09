@@ -166,6 +166,58 @@ describe("findBestMatch: card_number permissiveness", () => {
   });
 });
 
+describe("findBestMatch: set_name disambiguation", () => {
+  test("prefers a row whose set_name matches the card's set_name over a wildcard sibling row when card_number is unknown", () => {
+    const index = buildChecklistIndex([
+      makeRow({ id: 1, player: "Cal Ripken", year: 1982, brand: "Topps", set_name: null, card_number: "21" }),
+      makeRow({
+        id: 2,
+        player: "Cal Ripken",
+        year: 1982,
+        brand: "Topps",
+        set_name: "Topps Traded",
+        card_number: "98T",
+      }),
+    ]);
+    const match = findBestMatch(
+      { player: "Cal Ripken", year: 1982, brand: "Topps", set_name: "Topps Traded", card_number: null },
+      index,
+    );
+    assert.equal(match?.id, 2);
+  });
+
+  test("an absent set_name on the card never blocks a match against a set_name-specific row", () => {
+    const index = buildChecklistIndex([
+      makeRow({
+        id: 1,
+        player: "Cal Ripken",
+        year: 1982,
+        brand: "Topps",
+        set_name: "Topps Traded",
+        card_number: "98T",
+      }),
+    ]);
+    const match = findBestMatch({ player: "Cal Ripken", year: 1982, brand: "Topps", card_number: "98T" }, index);
+    assert.equal(match?.id, 1);
+  });
+
+  test("falls back to normal category/id tie-break when the card provides no set_name at all", () => {
+    const index = buildChecklistIndex([
+      makeRow({ id: 1, player: "Cal Ripken", year: 1982, brand: "Topps", set_name: null, card_number: "21" }),
+      makeRow({
+        id: 2,
+        player: "Cal Ripken",
+        year: 1982,
+        brand: "Topps",
+        set_name: "Topps Traded",
+        card_number: "98T",
+      }),
+    ]);
+    const match = findBestMatch({ player: "Cal Ripken", year: 1982, brand: "Topps", card_number: null }, index);
+    assert.equal(match?.id, 1); // no signal to prefer either — lowest id wins, as before
+  });
+});
+
 describe("resolveChecklistMatch: fuzzy accept/reject boundaries", () => {
   test("distance 1 on a long name auto-matches and is annotated as a NEAR MISS", () => {
     const index = buildChecklistIndex([makeRow({ id: 1, player: "Cal Ripken", category: "hof" })]);

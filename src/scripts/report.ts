@@ -35,6 +35,7 @@ interface ReportRow {
   team: string | null;
   year: number | null;
   brand: string | null;
+  set_name: string | null;
   card_number: string | null;
   confidence: string | null;
   // Postgres numeric comes back as a string over the Neon HTTP driver — always
@@ -172,7 +173,7 @@ function uniformSuffix(group: SkimGroup): string {
 async function main() {
   const sql = neon(requireEnv("NEON_DATABASE_URL"));
   const rows = (await sql`
-    select id, image_front_url, player, player_printed, team, year, brand, card_number,
+    select id, image_front_url, player, player_printed, team, year, brand, set_name, card_number,
            confidence, estimated_value, checklist_match, checklist_category, pairing_flag,
            status, condition_notes
     from cards order by image_front_url
@@ -192,16 +193,23 @@ async function main() {
     from checklist order by id
   `) as unknown as ChecklistRow[];
   const index: ChecklistIndex = buildChecklistIndex(checklist);
-  const noteFor = (row: ReportRow): string | null => {
-    if (row.player === null && row.player_printed === null) return null;
+  interface MatchInfo {
+    note: string | null;
+    nearMiss: boolean;
+  }
+  const matchInfoFor = (row: ReportRow): MatchInfo => {
+    if (row.player === null && row.player_printed === null) return { note: null, nearMiss: false };
     const card: MatchableCard = {
       player: row.player ?? row.player_printed ?? "",
       player_printed: row.player_printed,
       year: row.year,
       brand: row.brand,
+      set_name: row.set_name,
       card_number: row.card_number,
     };
-    return resolveChecklistMatch(card, index).match?.row.notes ?? null;
+    const { match } = resolveChecklistMatch(card, index);
+    if (match === null) return { note: null, nearMiss: false };
+    return { note: match.row.notes, nearMiss: match.nearMiss !== null };
   };
 
   const duplicateCounts = buildDuplicateCounts(rows);
@@ -237,18 +245,20 @@ async function main() {
     const belowThreshold = setAside.filter((r) => r.checklist_match && !passesValueGate(r));
 
     for (const r of [...primary].sort(byDisplayCategory)) {
-      const note = r.checklist_match ? noteFor(r) : null;
+      const { note, nearMiss } = r.checklist_match ? matchInfoFor(r) : { note: null, nearMiss: false };
+      const fuzzyTag = nearMiss ? " ⚑FUZZY" : "";
       console.log(
-        `  [${categoryLabel(displayCategory(r)).padEnd(6)}] ${describe(r)}${dupSuffixFor(r)} — ${valueLabel(r)}${note ? `\n           ↳ ${note}` : ""}`,
+        `  [${categoryLabel(displayCategory(r)).padEnd(6)}]${fuzzyTag} ${describe(r)}${dupSuffixFor(r)} — ${valueLabel(r)}${note ? `\n           ↳ ${note}` : ""}`,
       );
     }
 
     if (belowThreshold.length > 0) {
       console.log(`  Below $${VALUE_GATE_USD} value threshold (checklist hits — your call):`);
       for (const r of [...belowThreshold].sort(byDisplayCategory)) {
-        const note = noteFor(r);
+        const { note, nearMiss } = matchInfoFor(r);
+        const fuzzyTag = nearMiss ? " ⚑FUZZY" : "";
         console.log(
-          `    [${categoryLabel(displayCategory(r)).padEnd(6)}] ${describe(r)}${dupSuffixFor(r)} — ${valueLabel(r)}${note ? `\n             ↳ ${note}` : ""}`,
+          `    [${categoryLabel(displayCategory(r)).padEnd(6)}]${fuzzyTag} ${describe(r)}${dupSuffixFor(r)} — ${valueLabel(r)}${note ? `\n             ↳ ${note}` : ""}`,
         );
       }
     }

@@ -21,7 +21,7 @@ script comes in a later session.
 1. Sign up at [console.neon.tech](https://console.neon.tech) (free tier is plenty — this is thousands of rows, not gigabytes).
 2. **Create project** → name `card-pipeline`, pick the region closest to you, default Postgres version.
 3. On the project dashboard → **Connect** → copy the **pooled connection string** (`postgresql://…-pooler…/neondb?sslmode=require`) → `NEON_DATABASE_URL`.
-4. Apply the schema: `npm run db:migrate` (creates `boxes`, `cards`, `checklist`, `valuations`). Run once — re-running errors loudly on "already exists", which is expected.
+4. Apply the schema: `npm run db:migrate` (creates `boxes`, `cards`, `checklist`, `valuations`). Safe to re-run any time — it tracks what's already applied and skips it.
 
 ## 3. Trigger.dev (task orchestration)
 
@@ -46,8 +46,11 @@ live sheet:
 2. APIs & Services → Library → enable **Google Sheets API**.
 3. APIs & Services → Credentials → Create credentials → **Service account** → create.
 4. On the service account → Keys → Add key → **Create new key** → JSON → download it.
-5. Put the downloaded file's path in `GOOGLE_SHEETS_CREDENTIALS` (or paste the JSON
-   inline — both work).
+5. **Move the downloaded file somewhere outside this repo** (e.g. `~/secrets/` or
+   your home directory) — it's a real credential, and a stray copy inside the
+   project folder is one `git add -A` away from getting committed. Put its
+   full path in `GOOGLE_SHEETS_CREDENTIALS` (or paste the JSON inline instead —
+   both work).
 6. Create a spreadsheet in Google Sheets. Copy its ID from the URL
    (`docs.google.com/spreadsheets/d/`**`<THIS>`**`/edit`) into `GOOGLE_SHEET_ID`.
 7. **Share the spreadsheet** with the service account's `client_email` (from the

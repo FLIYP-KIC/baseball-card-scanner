@@ -32,3 +32,10 @@ inbox/
 
 # OS noise
 .DS_Store
+
+# Downloaded credential files that might land in the repo by mistake
+# (e.g. a Google service-account JSON key) — store these outside the project.
+*.pem
+*-key.json
+*credentials*.json
+service-account*.json
