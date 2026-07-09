@@ -16,7 +16,8 @@ const sql = neon(process.env.NEON_DATABASE_URL!);
 const CONFIDENCE_FLAG_THRESHOLD = 0.85;
 
 const MODEL = "claude-sonnet-4-6";
-const MAX_TOKENS = 500;
+// Output grew in prompt v3 (value + condition + printed name); unused headroom costs nothing.
+const MAX_TOKENS = 800;
 
 const IDENTIFY_PROMPT = `Identify this baseball card. The FIRST image is the front; the SECOND image is the back.
 
@@ -32,19 +33,35 @@ front. Set "pairing_flag": true when the back clearly belongs to a different car
 front (the player and/or card number disagree), even if the set design matches. If the back
 is too unclear to read the name or number, do not flag — instead lower "confidence".
 
+Field guidance:
+- "player": the player's canonical, best-known name (as a card price guide would list them).
+- "player_printed": the name EXACTLY as printed on the card front, letter for letter,
+  including any nickname or abbreviated form. If the front is unreadable, use the back.
+- "estimated_value_usd": a rough current market value in US dollars for this card RAW
+  (ungraded), factoring in the player, the set and era, and the visible condition. This is
+  a triage ballpark, not an appraisal — a typical worn 1980s common is well under 1 dollar.
+- "condition_proxy": exactly one of "poor", "good", "near_mint", "gem_candidate", judged
+  from centering, corners, edges, and surface. This is a rough triage bucket, not a grade.
+
 Return ONLY valid JSON, no other text:
-{"player": string, "team": string, "year": number, "brand": string,
- "set_name": string, "card_number": string, "confidence": number (0-1),
- "condition_notes": string, "pairing_flag": boolean}`;
+{"player": string, "player_printed": string, "team": string, "year": number,
+ "brand": string, "set_name": string, "card_number": string,
+ "confidence": number (0-1), "estimated_value_usd": number,
+ "condition_proxy": string, "condition_notes": string, "pairing_flag": boolean}`;
+
+const CONDITION_PROXIES = new Set(["poor", "good", "near_mint", "gem_candidate"]);
 
 export interface CardIdentification {
   player: string | null;
+  player_printed: string | null;
   team: string | null;
   year: number | null;
   brand: string | null;
   set_name: string | null;
   card_number: string | null;
   confidence: number;
+  estimated_value: number | null;
+  condition_proxy: string | null;
   condition_notes: string | null;
   pairing_flag: boolean;
 }
@@ -67,8 +84,16 @@ function parseIdentification(raw: string): CardIdentification {
   }
 
   const fields = parsed as Record<string, unknown>;
+  // numeric-string tolerance: a "12.50" estimate must not silently become null
+  const rawValue =
+    typeof fields.estimated_value_usd === "number"
+      ? fields.estimated_value_usd
+      : typeof fields.estimated_value_usd === "string"
+        ? Number(fields.estimated_value_usd)
+        : NaN;
   return {
     player: typeof fields.player === "string" ? fields.player : null,
+    player_printed: typeof fields.player_printed === "string" ? fields.player_printed : null,
     team: typeof fields.team === "string" ? fields.team : null,
     year: typeof fields.year === "number" ? fields.year : null,
     brand: typeof fields.brand === "string" ? fields.brand : null,
@@ -76,6 +101,11 @@ function parseIdentification(raw: string): CardIdentification {
     card_number: fields.card_number == null ? null : String(fields.card_number),
     // Missing/malformed confidence becomes 0 so the card gets flagged, not trusted.
     confidence: typeof fields.confidence === "number" ? fields.confidence : 0,
+    estimated_value: Number.isFinite(rawValue) && rawValue >= 0 ? rawValue : null,
+    condition_proxy:
+      typeof fields.condition_proxy === "string" && CONDITION_PROXIES.has(fields.condition_proxy)
+        ? fields.condition_proxy
+        : null,
     condition_notes: typeof fields.condition_notes === "string" ? fields.condition_notes : null,
     // Accept a stringly-typed "true" too — a mispair flag must not fail toward false.
     pairing_flag: fields.pairing_flag === true || fields.pairing_flag === "true",
@@ -129,9 +159,11 @@ export const identifyCard = task({
 
     const updated = await sql`
       update cards set
-        player = ${parsed.player}, team = ${parsed.team}, year = ${parsed.year},
+        player = ${parsed.player}, player_printed = ${parsed.player_printed},
+        team = ${parsed.team}, year = ${parsed.year},
         brand = ${parsed.brand}, set_name = ${parsed.set_name},
         card_number = ${parsed.card_number}, confidence = ${parsed.confidence},
+        estimated_value = ${parsed.estimated_value}, condition_proxy = ${parsed.condition_proxy},
         condition_notes = ${parsed.condition_notes}, pairing_flag = ${parsed.pairing_flag},
         status = ${status}
       where id = ${payload.cardId}

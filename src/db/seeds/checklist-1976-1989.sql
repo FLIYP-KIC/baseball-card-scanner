@@ -232,4 +232,85 @@ insert into checklist (player, year, brand, set_name, card_number, category, not
 insert into checklist (player, year, brand, set_name, card_number, category, notes) values
 ('Bump Wills',   1979, 'Topps', null, '369', 'error', 'Blue Jays wrong team variant is the valuable one, check team on front'),
 ('Bill Ripken',  1989, 'Fleer', null, '616', 'error', 'Obscene bat knob variant is valuable, corrected black box versions are common, inspect closely'),
-('Dale Murphy',  1989, 'Upper Deck', null, '357', 'error', 'Reverse negative photo variant is the valuable one');
+('Dale Murphy',  1989, 'Upper Deck', null, '357', 'error', 'Reverse negative photo variant is the valuable one'),
+('Graig Nettles',    1981, 'Fleer', null, null, 'error', 'Name misspelled Craig on the back, a corrected version also exists'),
+('John Littlefield', 1982, 'Fleer', null, null, 'error', 'Reverse negative shows him throwing left handed, the valuable variant'),
+('Gary Pettis',      1985, 'Topps', null, null, 'error', 'Photo actually shows his younger brother, a corrected version exists'),
+('Al Leiter',        1988, 'Score', null, null, 'error', 'Wrong photo shows a different player, a corrected version exists');
+
+-- ── Additional Hall of Famers (wildcard) ─────────────────────────────────────
+insert into checklist (player, year, brand, set_name, card_number, category, notes) values
+('Billy Williams',   null, null, null, null, 'hof', 'Final playing cards 1976');
+
+-- ── Additional stars / watch list (wildcard) ─────────────────────────────────
+-- Non-HOF players whose 1976-1989 cards carry real collector interest: MVPs,
+-- Rookies of the Year, iconic seasons, and long-standing fan favorites.
+insert into checklist (player, year, brand, set_name, card_number, category, notes) values
+('Vida Blue',        null, null, null, null, 'star', 'Former MVP and Cy Young winner, pitching into the mid 1980s'),
+('George Foster',    null, null, null, null, 'star', '1977 NL MVP, 52 home run season'),
+('Fred Lynn',        null, null, null, null, 'star', '1975 AL ROY and MVP'),
+('Don Baylor',       null, null, null, null, 'star', '1979 AL MVP'),
+('Dave Concepcion',  null, null, null, null, 'star', 'Big Red Machine shortstop, nine time All-Star'),
+('Graig Nettles',    null, null, null, null, 'star', 'Six time All-Star, see also the 1981 Fleer name error'),
+('Willie McGee',     null, null, null, null, 'star', '1985 NL MVP'),
+('Vince Coleman',    null, null, null, null, 'star', '1985 NL ROY, base stealing sensation'),
+('Wally Joyner',     null, null, null, null, 'star', '1986 rookie sensation'),
+('George Bell',      null, null, null, null, 'star', '1987 AL MVP'),
+('Kevin Mitchell',   null, null, null, null, 'star', '1989 NL MVP'),
+('Frank Viola',      null, null, null, null, 'star', '1987 World Series MVP and 1988 Cy Young winner'),
+('Dave Stewart',     null, null, null, null, 'star', 'Four straight 20 win seasons, 1989 World Series MVP'),
+('Dave Stieb',       null, null, null, null, 'star', 'Blue Jays ace of the 1980s'),
+('Ruben Sierra',     null, null, null, null, 'star', 'Young Rangers star, cards start 1986'),
+('Mark Grace',       null, null, null, null, 'star', 'Cards start 1988'),
+('Gregg Jefferies',  null, null, null, null, 'star', 'Heavy prospect hype, cards start 1988'),
+('Joe Carter',       null, null, null, null, 'star', 'Cards start 1984'),
+('Gary Sheffield',   null, null, null, null, 'star', 'Cards start 1988'),
+('Steve Sax',        null, null, null, null, 'star', '1982 NL ROY'),
+('Dave Kingman',     null, null, null, null, 'star', 'Prodigious home run hitter of the era'),
+('Lou Whitaker',     null, null, null, null, 'star', 'Tigers second baseman, long underrated'),
+('Jack Clark',       null, null, null, null, 'star', 'Feared slugger of the 1980s'),
+('Pedro Guerrero',   null, null, null, null, 'star', 'Dodgers star of the early to mid 1980s'),
+('Andres Galarraga', null, null, null, null, 'star', 'The Big Cat, cards start 1985'),
+('Kent Hrbek',       null, null, null, null, 'star', 'Twins slugger, cards start 1982'),
+('Tim Wallach',      null, null, null, null, 'star', 'Expos cornerstone, cards start 1981');
+
+-- ── Additional key rookie cards (more sets and years) ────────────────────────
+insert into checklist (player, year, brand, set_name, card_number, category, notes) values
+('Andre Dawson',     1977, 'O-Pee-Chee', null, null, 'rookie', 'Canadian parallel of the Topps rookie'),
+('Eddie Murray',     1978, 'O-Pee-Chee', null, null, 'rookie', 'Canadian parallel'),
+('Rickey Henderson', 1980, 'O-Pee-Chee', null, null, 'rookie', 'Canadian parallel, scarcer than Topps'),
+('Kent Hrbek',       1982, 'Topps', null, null, 'rookie', 'Twins slugger rookie'),
+('Wade Boggs',       1983, 'O-Pee-Chee', null, null, 'rookie', 'Canadian parallel'),
+('Tony Gwynn',       1983, 'O-Pee-Chee', null, null, 'rookie', 'Canadian parallel'),
+('Ryne Sandberg',    1983, 'O-Pee-Chee', null, null, 'rookie', 'Canadian parallel'),
+('Darryl Strawberry', 1984, 'Fleer', null, null, 'rookie', 'Base Fleer rookie'),
+('Roger Clemens',    1985, 'Fleer', null, null, 'rookie', 'Base Fleer rookie'),
+('Vince Coleman',    1985, 'Topps', 'Topps Traded', null, 'rookie', null),
+('Ozzie Guillen',    1985, 'Topps', 'Topps Traded', null, 'rookie', '1985 AL ROY'),
+('Wally Joyner',     1986, 'Donruss', 'The Rookies', null, 'rookie', null),
+('Bo Jackson',       1986, 'Donruss', 'The Rookies', null, 'rookie', null),
+('Ruben Sierra',     1986, 'Donruss', 'The Rookies', null, 'rookie', null),
+('Bo Jackson',       1987, 'Donruss', null, null, 'rookie', 'Rated Rookie'),
+('Wally Joyner',     1987, 'Donruss', null, null, 'rookie', 'Rated Rookie'),
+('Mark McGwire',     1987, 'Fleer', null, null, 'rookie', 'Base Fleer'),
+('Mark Grace',       1988, 'Donruss', null, null, 'rookie', 'Rated Rookie'),
+('Mark Grace',       1988, 'Fleer', 'Fleer Update', null, 'rookie', null),
+('Mark Grace',       1988, 'Topps', 'Topps Traded', null, 'rookie', null),
+('Gregg Jefferies',  1988, 'Donruss', null, null, 'rookie', 'Rated Rookie'),
+('Gregg Jefferies',  1988, 'Fleer', null, null, 'rookie', null),
+('Craig Biggio',     1988, 'Topps', 'Topps Traded', null, 'rookie', null),
+('John Smoltz',      1988, 'Topps', 'Topps Traded', null, 'rookie', null),
+('Gary Sheffield',   1989, 'Topps', null, null, 'rookie', null),
+('Gary Sheffield',   1989, 'Fleer', null, null, 'rookie', null),
+('Gary Sheffield',   1989, 'Bowman', null, null, 'rookie', null),
+('Randy Johnson',    1989, 'Bowman', null, null, 'rookie', null),
+('Randy Johnson',    1989, 'Score', null, null, 'rookie', null),
+('Craig Biggio',     1989, 'Fleer', null, null, 'rookie', null),
+('Craig Biggio',     1989, 'Topps', null, null, 'rookie', null),
+('Craig Biggio',     1989, 'Score', null, null, 'rookie', null),
+('John Smoltz',      1989, 'Fleer', null, null, 'rookie', null),
+('John Smoltz',      1989, 'Score', null, null, 'rookie', null),
+('Jim Abbott',       1989, 'Upper Deck', null, null, 'rookie', 'Star Rookie subset'),
+('Jim Abbott',       1989, 'Fleer', null, null, 'rookie', null),
+('Deion Sanders',    1989, 'Score', 'Score Traded', null, 'rookie', null),
+('Deion Sanders',    1989, 'Fleer', 'Fleer Update', null, 'rookie', null);
