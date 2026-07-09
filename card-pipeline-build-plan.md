@@ -273,6 +273,6 @@ Full valued inventory export, summary totals by box/set, and the final grading-c
 
 ## What's NOT being built
 
-- No real PSA/BGS/CGC grade prediction — `condition_proxy` is a triage signal only, never presented as an actual grade.
+- No real PSA/BGS/CGC grade prediction — `estimated_grade` is the vision pass's best-effort 1-10 photographic estimate (added later, see migration 0003), never a substitute for an actual professional grading submission. `condition_proxy` is derived from it as a coarser triage bucket.
 - No eBay scraping — SportsCardsPro is the pricing source of record.
 - No scheduling/cron — this runs in manual batches, triggered by you after each photo session.

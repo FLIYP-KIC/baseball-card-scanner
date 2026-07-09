@@ -7,6 +7,8 @@
 //   - a compact skim list of identified-but-unmatched players, in case a
 //     name means something to you that the checklist doesn't know about
 // Usage: npm run report
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { neon } from "@neondatabase/serverless";
 import { VALUE_GATE_USD } from "../lib/config.js";
 import {
@@ -27,7 +29,7 @@ function requireEnv(name: string): string {
   return value;
 }
 
-interface ReportRow {
+export interface ReportRow {
   id: number;
   image_front_url: string | null;
   player: string | null;
@@ -41,6 +43,12 @@ interface ReportRow {
   // Postgres numeric comes back as a string over the Neon HTTP driver — always
   // go through Number(...) before comparing, never compare the string directly.
   estimated_value: string | null;
+  // Postgres `integer` returns as a native JS number over the Neon HTTP
+  // driver (unlike `numeric`/`decimal`, which is stringified to avoid float
+  // drift) — matches how `year` is already handled elsewhere in this file.
+  // Display only — must never factor into passesValueGate, displayCategory,
+  // or any other categorization/gating decision. See report.test.ts.
+  estimated_grade: number | null;
   checklist_match: boolean;
   checklist_category: string | null;
   pairing_flag: boolean;
@@ -62,7 +70,9 @@ function describe(row: ReportRow): string {
 
 // true only when there IS a numeric estimate and it clears the gate — a null
 // estimate (vision didn't return one) never silently counts as a pass.
-function passesValueGate(row: ReportRow): boolean {
+// Deliberately reads ONLY estimated_value — estimated_grade must never
+// influence whether a card clears this gate (see report.test.ts).
+export function passesValueGate(row: ReportRow): boolean {
   if (row.estimated_value === null) return false;
   const value = Number(row.estimated_value);
   return Number.isFinite(value) && value >= VALUE_GATE_USD;
@@ -78,9 +88,20 @@ function valueLabel(row: ReportRow): string {
   return `~$${Math.round(value)} raw`;
 }
 
+// ", ~7/10 (photo est.)" | "" — a word-level qualifier, not just a symbol: a
+// bare number next to a real grading company's name reads as far more
+// authoritative than intended on a quick skim, so this never says "PSA" and
+// always spells out "photo est." rather than relying on a "~" alone.
+export function gradeLabel(row: ReportRow): string {
+  if (row.estimated_grade === null || !Number.isFinite(row.estimated_grade)) return "";
+  return `, ~${row.estimated_grade}/10 (photo est.)`;
+}
+
 // Pseudo-category used only for sorting/labeling set-aside lines: checklist
 // hits show their real category, value-only cards show as "value" -> [VALUE].
-function displayCategory(row: ReportRow): string {
+// Deliberately reads ONLY checklist_match/checklist_category — estimated_grade
+// must never influence which category a card is shown under (see report.test.ts).
+export function displayCategory(row: ReportRow): string {
   return row.checklist_match ? (row.checklist_category ?? "?") : "value";
 }
 
@@ -174,8 +195,8 @@ async function main() {
   const sql = neon(requireEnv("NEON_DATABASE_URL"));
   const rows = (await sql`
     select id, image_front_url, player, player_printed, team, year, brand, set_name, card_number,
-           confidence, estimated_value, checklist_match, checklist_category, pairing_flag,
-           status, condition_notes
+           confidence, estimated_value, estimated_grade, checklist_match, checklist_category,
+           pairing_flag, status, condition_notes
     from cards order by image_front_url
   `) as unknown as ReportRow[];
 
@@ -248,7 +269,7 @@ async function main() {
       const { note, nearMiss } = r.checklist_match ? matchInfoFor(r) : { note: null, nearMiss: false };
       const fuzzyTag = nearMiss ? " ⚑FUZZY" : "";
       console.log(
-        `  [${categoryLabel(displayCategory(r)).padEnd(6)}]${fuzzyTag} ${describe(r)}${dupSuffixFor(r)} — ${valueLabel(r)}${note ? `\n           ↳ ${note}` : ""}`,
+        `  [${categoryLabel(displayCategory(r)).padEnd(6)}]${fuzzyTag} ${describe(r)}${dupSuffixFor(r)} — ${valueLabel(r)}${gradeLabel(r)}${note ? `\n           ↳ ${note}` : ""}`,
       );
     }
 
@@ -258,7 +279,7 @@ async function main() {
         const { note, nearMiss } = matchInfoFor(r);
         const fuzzyTag = nearMiss ? " ⚑FUZZY" : "";
         console.log(
-          `    [${categoryLabel(displayCategory(r)).padEnd(6)}]${fuzzyTag} ${describe(r)}${dupSuffixFor(r)} — ${valueLabel(r)}${note ? `\n             ↳ ${note}` : ""}`,
+          `    [${categoryLabel(displayCategory(r)).padEnd(6)}]${fuzzyTag} ${describe(r)}${dupSuffixFor(r)} — ${valueLabel(r)}${gradeLabel(r)}${note ? `\n             ↳ ${note}` : ""}`,
         );
       }
     }
@@ -308,8 +329,16 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  const message = err instanceof Error ? err.message : String(err);
-  console.error("Report failed:", message.replace(/:\/\/([^:/@\s]+):[^@\s]+@/g, "://$1:****@"));
-  process.exit(1);
-});
+// Guarded so importing exported helpers (tests, future scripts) doesn't run
+// the report — this was previously unguarded and would call process.exit(1)
+// on mere import if NEON_DATABASE_URL wasn't set, which is exactly what
+// happened the first time a test file imported this module.
+const isDirectRun =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+  main().catch((err) => {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("Report failed:", message.replace(/:\/\/([^:/@\s]+):[^@\s]+@/g, "://$1:****@"));
+    process.exit(1);
+  });
+}

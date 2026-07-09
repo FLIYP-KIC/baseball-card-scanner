@@ -7,10 +7,22 @@
 // (enqueue-batch script).
 import { task } from "@trigger.dev/sdk";
 import Anthropic from "@anthropic-ai/sdk";
-import { neon } from "@neondatabase/serverless";
+import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 
-const anthropic = new Anthropic();
-const sql = neon(process.env.NEON_DATABASE_URL!);
+// Lazily constructed so importing this module (e.g. to unit-test the pure
+// parsing functions below) never requires ANTHROPIC_API_KEY/NEON_DATABASE_URL
+// to be set — both SDKs throw immediately at construction time otherwise.
+let anthropicClient: Anthropic | null = null;
+function getAnthropic(): Anthropic {
+  if (anthropicClient === null) anthropicClient = new Anthropic();
+  return anthropicClient;
+}
+
+let sqlClient: NeonQueryFunction<false, false> | null = null;
+function getSql(): NeonQueryFunction<false, false> {
+  if (sqlClient === null) sqlClient = neon(process.env.NEON_DATABASE_URL!);
+  return sqlClient;
+}
 
 // Below this confidence (or on a pairing mismatch) the card is routed to review.
 const CONFIDENCE_FLAG_THRESHOLD = 0.85;
@@ -40,16 +52,20 @@ Field guidance:
 - "estimated_value_usd": a rough current market value in US dollars for this card RAW
   (ungraded), factoring in the player, the set and era, and the visible condition. This is
   a triage ballpark, not an appraisal — a typical worn 1980s common is well under 1 dollar.
-- "condition_proxy": exactly one of "poor", "good", "near_mint", "gem_candidate", judged
-  from centering, corners, edges, and surface. This is a rough triage bucket, not a grade.
+- "estimated_grade": your best-effort guess at this card's condition on PSA's 1-10 scale
+  (1=Poor, 2=Good, 3=VG, 4=VG-EX, 5=EX, 6=EX-MT, 7=NM, 8=NM-MT, 9=MINT, 10=GEM-MT), judged
+  from the same four factors a real grader weighs: centering (front and back), corners
+  (sharp vs. fraying/whitening), edges (chipping/wear), and surface (scratches, print
+  defects, gloss). A photo cannot show what magnification and raking light would — weigh
+  only what is actually visible, and when corners, edges, or surface are unclear or
+  ambiguous in the photo, guess conservatively (lower) rather than assuming best case. This
+  is a rough photographic estimate only, never a substitute for an actual professional grade.
 
 Return ONLY valid JSON, no other text:
 {"player": string, "player_printed": string, "team": string, "year": number,
  "brand": string, "set_name": string, "card_number": string,
  "confidence": number (0-1), "estimated_value_usd": number,
- "condition_proxy": string, "condition_notes": string, "pairing_flag": boolean}`;
-
-const CONDITION_PROXIES = new Set(["poor", "good", "near_mint", "gem_candidate"]);
+ "estimated_grade": number (1-10), "condition_notes": string, "pairing_flag": boolean}`;
 
 export interface CardIdentification {
   player: string | null;
@@ -61,12 +77,45 @@ export interface CardIdentification {
   card_number: string | null;
   confidence: number;
   estimated_value: number | null;
+  // PSA-style 1-10 estimate from the vision pass. A triage signal only — see
+  // deriveConditionProxy below for why condition_proxy is no longer asked of
+  // the model directly. Display/derived-bucket use ONLY: must never influence
+  // status (see computeStatus below), checklist matching, or the value gate
+  // (see passesValueGate in report.ts / overValueGate in export-to-sheet.ts).
+  estimated_grade: number | null;
   condition_proxy: string | null;
   condition_notes: string | null;
   pairing_flag: boolean;
 }
 
-function parseIdentification(raw: string): CardIdentification {
+const GRADE_MIN = 1;
+const GRADE_MAX = 10;
+
+// Tolerant of a numeric string, rounds to the nearest whole grade, and clamps
+// into PSA's 1-10 range — a near-miss value (e.g. "10.5") still lands on a
+// sensible grade instead of being discarded. Non-numeric input becomes null,
+// matching the "invalid becomes null, not a guessed default" pattern used for
+// every other model-sourced field below.
+export function parseGradeEstimate(raw: unknown): number | null {
+  const numeric = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+  if (!Number.isFinite(numeric)) return null;
+  return Math.min(GRADE_MAX, Math.max(GRADE_MIN, Math.round(numeric)));
+}
+
+// Buckets the 1-10 grade estimate into the coarser condition_proxy enum so
+// the two values can never disagree with each other — condition_proxy is
+// always DERIVED from estimated_grade, never asked of the model directly.
+// Boundaries loosely follow PSA's own grade-name tiers (Poor/Fair..VG-EX ->
+// poor, EX..EX-MT -> good, NM..NM-MT -> near_mint, MINT..GEM-MT -> gem_candidate).
+export function deriveConditionProxy(grade: number | null): string | null {
+  if (grade === null) return null;
+  if (grade <= 4) return "poor";
+  if (grade <= 6) return "good";
+  if (grade <= 8) return "near_mint";
+  return "gem_candidate";
+}
+
+export function parseIdentification(raw: string): CardIdentification {
   // Tolerate a markdown-fenced response despite the JSON-only instruction.
   const stripped = raw
     .trim()
@@ -91,6 +140,7 @@ function parseIdentification(raw: string): CardIdentification {
       : typeof fields.estimated_value_usd === "string"
         ? Number(fields.estimated_value_usd)
         : NaN;
+  const estimated_grade = parseGradeEstimate(fields.estimated_grade);
   return {
     player: typeof fields.player === "string" ? fields.player : null,
     player_printed: typeof fields.player_printed === "string" ? fields.player_printed : null,
@@ -102,10 +152,8 @@ function parseIdentification(raw: string): CardIdentification {
     // Missing/malformed confidence becomes 0 so the card gets flagged, not trusted.
     confidence: typeof fields.confidence === "number" ? fields.confidence : 0,
     estimated_value: Number.isFinite(rawValue) && rawValue >= 0 ? rawValue : null,
-    condition_proxy:
-      typeof fields.condition_proxy === "string" && CONDITION_PROXIES.has(fields.condition_proxy)
-        ? fields.condition_proxy
-        : null,
+    estimated_grade,
+    condition_proxy: deriveConditionProxy(estimated_grade),
     condition_notes: typeof fields.condition_notes === "string" ? fields.condition_notes : null,
     // Accept a stringly-typed "true" too — a mispair flag must not fail toward false.
     pairing_flag: fields.pairing_flag === true || fields.pairing_flag === "true",
@@ -119,7 +167,7 @@ export async function identifyFromUrls(
   frontUrl: string,
   backUrl: string,
 ): Promise<CardIdentification> {
-  const response = await anthropic.messages.create({
+  const response = await getAnthropic().messages.create({
     model: MODEL,
     max_tokens: MAX_TOKENS,
     messages: [
@@ -146,24 +194,30 @@ export async function identifyFromUrls(
   return parseIdentification(text);
 }
 
+// Deliberately takes only confidence and pairing_flag — estimated_grade must
+// never influence whether a card gets flagged for review. The narrow
+// signature is itself the guarantee: there is no grade parameter to
+// accidentally read.
+export function computeStatus(confidence: number, pairingFlag: boolean): "flagged" | "pending" {
+  return confidence < CONFIDENCE_FLAG_THRESHOLD || pairingFlag ? "flagged" : "pending";
+}
+
 export const identifyCard = task({
   id: "identify-card",
   // Cap parallel runs so a full-box batch doesn't stampede Anthropic rate limits.
   queue: { concurrencyLimit: 5 },
   run: async (payload: { cardId: number; frontUrl: string; backUrl: string }) => {
     const parsed = await identifyFromUrls(payload.frontUrl, payload.backUrl);
-    const status =
-      parsed.confidence < CONFIDENCE_FLAG_THRESHOLD || parsed.pairing_flag
-        ? "flagged"
-        : "pending";
+    const status = computeStatus(parsed.confidence, parsed.pairing_flag);
 
-    const updated = await sql`
+    const updated = await getSql()`
       update cards set
         player = ${parsed.player}, player_printed = ${parsed.player_printed},
         team = ${parsed.team}, year = ${parsed.year},
         brand = ${parsed.brand}, set_name = ${parsed.set_name},
         card_number = ${parsed.card_number}, confidence = ${parsed.confidence},
-        estimated_value = ${parsed.estimated_value}, condition_proxy = ${parsed.condition_proxy},
+        estimated_value = ${parsed.estimated_value}, estimated_grade = ${parsed.estimated_grade},
+        condition_proxy = ${parsed.condition_proxy},
         condition_notes = ${parsed.condition_notes}, pairing_flag = ${parsed.pairing_flag},
         status = ${status}
       where id = ${payload.cardId}

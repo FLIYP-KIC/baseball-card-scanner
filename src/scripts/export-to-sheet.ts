@@ -27,6 +27,7 @@ const LIBRARY_HEADER = [
   "Set",
   "Card #",
   "Confidence",
+  "Est. Grade (photo, not PSA)",
   "Condition",
   "Est Value (USD)",
   "Category",
@@ -49,7 +50,7 @@ function requireEnv(name: string): string {
   return value;
 }
 
-interface CardRow {
+export interface CardRow {
   id: number;
   image_front_url: string | null;
   player: string | null;
@@ -61,6 +62,12 @@ interface CardRow {
   card_number: string | null;
   confidence: string | null;
   estimated_value: string | null;
+  // Postgres `integer` returns as a native JS number over the Neon HTTP
+  // driver (unlike `numeric`/`decimal`, which is stringified to avoid float
+  // drift) — matches how `year` is already handled elsewhere in this file.
+  // Display only — must never factor into overValueGate, isSetAside, or any
+  // other categorization/gating decision. See export-to-sheet.test.ts.
+  estimated_grade: number | null;
   condition_proxy: string | null;
   condition_notes: string | null;
   checklist_match: boolean;
@@ -100,7 +107,9 @@ function estimatedValueNumber(row: CardRow): number | null {
   return row.estimated_value === null ? null : Number(row.estimated_value);
 }
 
-function overValueGate(row: CardRow): boolean {
+// Deliberately reads ONLY estimated_value — estimated_grade must never
+// influence whether a card clears this gate (see export-to-sheet.test.ts).
+export function overValueGate(row: CardRow): boolean {
   const value = estimatedValueNumber(row);
   return value !== null && value >= VALUE_GATE_USD;
 }
@@ -117,7 +126,9 @@ function gateLabel(row: CardRow): "pass" | "below" | "" {
 
 // Same predicate as "gateLabel isn't empty" — kept as its own function so the
 // Set Aside filter reads as intent rather than a side effect of the label.
-function isSetAside(row: CardRow): boolean {
+// Deliberately reads ONLY checklist_match and overValueGate (estimated_value)
+// — estimated_grade must never influence this (see export-to-sheet.test.ts).
+export function isSetAside(row: CardRow): boolean {
   return row.checklist_match || overValueGate(row);
 }
 
@@ -139,6 +150,7 @@ function rowToCells(row: CardRow): CellValue[] {
     row.set_name ?? "",
     row.card_number ?? "",
     numericCell(row.confidence),
+    row.estimated_grade ?? "",
     row.condition_proxy ?? "",
     numericCell(row.estimated_value),
     row.checklist_category ?? "",
@@ -271,8 +283,8 @@ async function main() {
   const sql = neon(requireEnv("NEON_DATABASE_URL"));
   const rows = (await sql`
     select id, image_front_url, player, player_printed, team, year, brand, set_name,
-           card_number, confidence, estimated_value, condition_proxy, condition_notes,
-           checklist_match, checklist_category, pairing_flag, status
+           card_number, confidence, estimated_value, estimated_grade, condition_proxy,
+           condition_notes, checklist_match, checklist_category, pairing_flag, status
     from cards order by image_front_url
   `) as unknown as CardRow[];
 

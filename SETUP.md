@@ -99,7 +99,8 @@ Automatic *or* Keep Originals) works — the pipeline accepts both JPEG and HEIC
    rotation, and resize.
 4. In a second terminal: `npm run trigger:dev` (leave it running).
 5. `npm run enqueue -- <boxNumber>` — inserts card rows and queues
-   identification (player, value estimate, condition, front/back pairing check).
+   identification (player, value estimate, PSA-style grade estimate,
+   front/back pairing check).
 6. When the batch finishes: `npm run checklist:match` — flags rookies, HOFers,
    stars, and error cards against the seeded 1976–89 checklist (fuzzy-matches
    OCR misspellings and surfaces near-misses to verify).
@@ -115,5 +116,9 @@ players, fix numbers) and re-run `npm run db:seed`, then `npm run checklist:matc
 to pick up new matches on already-scanned cards.
 
 Deferred to Phase 2 (once you have a reviewed shortlist): real pricing via
-SportsCardsPro and the grading-decision engine. The `estimated_value` from the
-vision pass is a rough triage ballpark, **not** an appraisal.
+SportsCardsPro and the grading-decision engine. Both `estimated_value` and
+`estimated_grade` from the vision pass are rough triage ballparks from a
+phone photo — **neither** is an appraisal or an actual PSA grade. A photo
+can't show what magnification and raking light would; treat a high grade
+estimate as "worth a closer look before submitting," not as a prediction
+you can bank on.
