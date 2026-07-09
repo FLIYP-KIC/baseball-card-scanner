@@ -15,16 +15,29 @@ const sql = neon(process.env.NEON_DATABASE_URL!);
 // Below this confidence (or on a pairing mismatch) the card is routed to review.
 const CONFIDENCE_FLAG_THRESHOLD = 0.85;
 
-const IDENTIFY_PROMPT = `Identify this baseball card from the front and back images.
-Also check whether the front and back plausibly belong to the same physical
-card (matching set design, era, and manufacturer style) — sequential capture
-pairing can slip if a shot was fumbled, so flag anything that looks mismatched.
+const MODEL = "claude-sonnet-4-6";
+const MAX_TOKENS = 500;
+
+const IDENTIFY_PROMPT = `Identify this baseball card. The FIRST image is the front; the SECOND image is the back.
+
+Identify the card primarily from the front. Vintage card backs print the player's name,
+team, and card number — use them to confirm the identification.
+
+Then decide whether the front and back are the SAME physical card. These photos are shot
+in a quick front-then-back sequence, so a deleted or skipped shot can pair a front with the
+wrong back. An entire box is usually one set, so a matching set design, era, and manufacturer
+does NOT prove a correct pair — a mispaired front and back can look identical in style. Judge
+by IDENTITY instead: compare the player name and card number printed on the back against the
+front. Set "pairing_flag": true when the back clearly belongs to a different card than the
+front (the player and/or card number disagree), even if the set design matches. If the back
+is too unclear to read the name or number, do not flag — instead lower "confidence".
+
 Return ONLY valid JSON, no other text:
 {"player": string, "team": string, "year": number, "brand": string,
  "set_name": string, "card_number": string, "confidence": number (0-1),
  "condition_notes": string, "pairing_flag": boolean}`;
 
-interface CardIdentification {
+export interface CardIdentification {
   player: string | null;
   team: string | null;
   year: number | null;
@@ -69,36 +82,46 @@ function parseIdentification(raw: string): CardIdentification {
   };
 }
 
+// Calls Claude vision on a front/back image pair and returns the parsed
+// identification. Exported so it can be exercised directly (e.g. verifying the
+// pairing check) without going through Trigger.dev or the database.
+export async function identifyFromUrls(
+  frontUrl: string,
+  backUrl: string,
+): Promise<CardIdentification> {
+  const response = await anthropic.messages.create({
+    model: MODEL,
+    max_tokens: MAX_TOKENS,
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "image", source: { type: "url", url: frontUrl } },
+          { type: "image", source: { type: "url", url: backUrl } },
+          { type: "text", text: IDENTIFY_PROMPT },
+        ],
+      },
+    ],
+  });
+
+  if (response.stop_reason === "max_tokens") {
+    throw new Error(
+      "Vision response was truncated by max_tokens before the JSON completed — raise MAX_TOKENS in identify-card.ts.",
+    );
+  }
+
+  const text =
+    response.content.find((block): block is Anthropic.TextBlock => block.type === "text")?.text ??
+    "{}";
+  return parseIdentification(text);
+}
+
 export const identifyCard = task({
   id: "identify-card",
   // Cap parallel runs so a full-box batch doesn't stampede Anthropic rate limits.
   queue: { concurrencyLimit: 5 },
   run: async (payload: { cardId: number; frontUrl: string; backUrl: string }) => {
-    const response = await anthropic.messages.create({
-      model: "claude-sonnet-4-6",
-      max_tokens: 500,
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "image", source: { type: "url", url: payload.frontUrl } },
-            { type: "image", source: { type: "url", url: payload.backUrl } },
-            { type: "text", text: IDENTIFY_PROMPT },
-          ],
-        },
-      ],
-    });
-
-    if (response.stop_reason === "max_tokens") {
-      throw new Error(
-        "Vision response was truncated by max_tokens before the JSON completed — raise max_tokens in identify-card.ts.",
-      );
-    }
-
-    const text =
-      response.content.find((block): block is Anthropic.TextBlock => block.type === "text")
-        ?.text ?? "{}";
-    const parsed = parseIdentification(text);
+    const parsed = await identifyFromUrls(payload.frontUrl, payload.backUrl);
     const status =
       parsed.confidence < CONFIDENCE_FLAG_THRESHOLD || parsed.pairing_flag
         ? "flagged"
